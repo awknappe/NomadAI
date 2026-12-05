@@ -21,7 +21,7 @@ def load_env():
                 os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 def speak(message):
-    print("\\nNomad: " + message + "\\n", flush=True)
+    print("\nNomad: " + message + "\n", flush=True)
     try:
         subprocess.run(["termux-tts-speak", message], check=False, timeout=60,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -113,12 +113,12 @@ def chat(client):
 
         context = []
         if memory:
-            context.append("User-approved saved memory:\\n" + "\\n".join("- " + item for item in memory))
+            context.append("User-approved saved memory:\n" + "\n".join("- " + item for item in memory))
         history.append({"role": "user", "content": typed})
         try:
             response = client.responses.create(
                 model=MODEL,
-                instructions=SYSTEM_PROMPT + ("\\n\\n" + "\\n".join(context) if context else ""),
+                instructions=SYSTEM_PROMPT + ("\n\n" + "\n".join(context) if context else ""),
                 input=history
             )
             answer = (response.output_text or "").strip() or "I did not receive a text response."
@@ -138,13 +138,13 @@ def image_studio():
 
 def main():
     load_env()
-    print("\\n========== NOMAD AI ==========")
+    print("\n========== NOMAD AI ==========")
     print("1. Standard GPT Chat")
     print("2. Image Studio")
     print("3. Help")
     print("4. Exit")
     while True:
-        choice = input("\\nNomad > ").strip()
+        choice = input("\nNomad > ").strip()
         if choice == "1":
             key = os.getenv("OPENAI_API_KEY")
             if not key:
