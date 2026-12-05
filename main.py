@@ -1,180 +1,169 @@
+import json
 import os
 import subprocess
 from pathlib import Path
-
 from openai import OpenAI
 
-# Load a local .env file without printing or exposing secrets.
-def load_env():
-    env_path = Path(__file__).resolve().parent / ".env"
-    if not env_path.exists():
-        return
-
-    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        key = key.strip()
-        value = value.strip().strip('"').strip("'")
-        if key and value:
-            os.environ.setdefault(key, value)
-
-
-load_env()
-
+ROOT = Path(__file__).resolve().parent
+MEMORY_FILE = ROOT / "nomad_memory.json"
 MODEL = os.getenv("NOMAD_MODEL", "gpt-6.2-astra")
 SYSTEM_PROMPT = """You are Nomad, a personal AI assistant.
-Be direct, factual, practical, and calm.
-Do not pretend to know things you do not know.
-State uncertainty clearly. Do not pressure the user or invent completed actions.
-Keep ordinary replies concise unless detail is useful."""
+Be direct, factual, practical and calm. Admit uncertainty.
+Use saved memory only when relevant. Never claim an action you did not do."""
 
+def load_env():
+    path = ROOT / ".env"
+    if path.exists():
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if line and not line.startswith("#") and "=" in line:
+                key, value = line.split("=", 1)
+                os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 def speak(message):
-    """Print a reply and speak it when Termux TTS is available."""
-    print(f"\nNomad: {message}\n", flush=True)
+    print("\\nNomad: " + message + "\\n", flush=True)
     try:
-        subprocess.run(
-            ["termux-tts-speak", message],
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=60,
-        )
+        subprocess.run(["termux-tts-speak", message], check=False, timeout=60,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except (FileNotFoundError, subprocess.TimeoutExpired):
-        # Text chat still works if Termux:API or TTS is unavailable.
         pass
 
+def load_memory():
+    try:
+        data = json.loads(MEMORY_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (FileNotFoundError, json.JSONDecodeError):
+        return []
 
-def create_client():
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        raise RuntimeError(
-            "OPENAI_API_KEY is missing. Add it to the .env file in the Nomad folder."
-        )
-    return OpenAI(api_key=api_key)
+def save_memory(items):
+    MEMORY_FILE.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
 
+def voice_input():
+    try:
+        result = subprocess.run(["termux-speech-to-text"], capture_output=True,
+                                text=True, check=True, timeout=90)
+        return result.stdout.strip()
+    except FileNotFoundError:
+        print("Install Termux:API and the Termux:API app, then run: pkg install termux-api")
+    except subprocess.CalledProcessError as error:
+        print("Speech recognition failed:", error.stderr or error)
+    except subprocess.TimeoutExpired:
+        print("Speech input timed out.")
+    return ""
 
 def chat(client):
     history = []
-
-    speak("Nomad chat is ready. Type your message, or type help for commands.")
-
+    memory = load_memory()
+    speak("Nomad is ready. Type normally, or use slash voice to dictate.")
     while True:
         try:
-            user_text = input("You: ").strip()
+            typed = input("You: ").strip()
         except (EOFError, KeyboardInterrupt):
             print()
             break
-
-        if not user_text:
+        if not typed:
             continue
-
-        command = user_text.lower()
-
-        if command in {"/exit", "/quit", "exit", "quit"}:
+        command, _, argument = typed.partition(" ")
+        command = command.lower()
+        if command in ("/exit", "/quit"):
             speak("Chat session ended.")
             break
-
-        if command in {"/help", "help"}:
-            print(
-                "\nCommands: /help, /clear, /exit\n"
-                "Your messages are sent to the OpenAI API using the model "
-                f"configured as {MODEL}.\n"
-            )
+        if command == "/help":
+            print("Commands: /voice, /remember your note, /memory, /forget, /clear, /exit")
             continue
-
+        if command == "/voice":
+            typed = voice_input()
+            if not typed:
+                continue
+            print("You (voice): " + typed)
+            command, _, argument = typed.partition(" ")
+            command = command.lower()
+        if command == "/remember":
+            if not argument.strip():
+                print("Use: /remember the fact to save")
+                continue
+            memory.append(argument.strip())
+            save_memory(memory)
+            speak("Saved to local memory.")
+            continue
+        if command == "/memory":
+            if memory:
+                speak("Your saved memory contains " + str(len(memory)) + " notes.")
+                for index, item in enumerate(memory, 1):
+                    print(str(index) + ". " + item)
+            else:
+                speak("There are no saved memories yet.")
+            continue
+        if command == "/forget":
+            if not memory:
+                speak("There is no saved memory to clear.")
+                continue
+            confirm = input("Type DELETE to erase all saved memory: ").strip()
+            if confirm == "DELETE":
+                memory = []
+                save_memory(memory)
+                speak("Saved memory erased.")
+            else:
+                print("Memory was not changed.")
+            continue
         if command == "/clear":
-            history.clear()
-            speak("Conversation cleared.")
+            history = []
+            speak("Chat history cleared. Saved memory remains.")
             continue
 
-        history.append({"role": "user", "content": user_text})
-
+        context = []
+        if memory:
+            context.append("User-approved saved memory:\\n" + "\\n".join("- " + item for item in memory))
+        history.append({"role": "user", "content": typed})
         try:
             response = client.responses.create(
                 model=MODEL,
-                instructions=SYSTEM_PROMPT,
-                input=history,
+                instructions=SYSTEM_PROMPT + ("\\n\\n" + "\\n".join(context) if context else ""),
+                input=history
             )
-            answer = (response.output_text or "").strip()
-            if not answer:
-                answer = "I didn't receive a text response. Try that again."
-
+            answer = (response.output_text or "").strip() or "I did not receive a text response."
             history.append({"role": "assistant", "content": answer})
-
-            # Keep the most recent ten exchanges to limit request size.
-            if len(history) > 20:
-                history = history[-20:]
-
+            history = history[-20:]
             speak(answer)
-
         except Exception as error:
-            # Remove the unanswered user message so a retry does not duplicate it.
             history.pop()
-            print(f"\nNomad API error: {error}\n")
-            print("Check your API key, API billing, internet connection, and NOMAD_MODEL setting.")
-
+            print("Nomad API error:", error)
 
 def image_studio():
     try:
         from menu_test import image_studio as open_image_studio
         open_image_studio()
     except ImportError as error:
-        print(f"Image Studio could not load: {error}")
-        print("Check that image_engine.py and menu_test.py are in the Nomad folder.")
-
+        print("Image Studio could not load:", error)
 
 def main():
-    print("\n========== NOMAD AI ==========")
-    print("Personal AI assistant")
-    print("=============================\n")
-
-    try:
-        client = create_client()
-    except Exception as error:
-        client = None
-        print(f"Setup notice: {error}")
-
+    load_env()
+    print("\\n========== NOMAD AI ==========")
+    print("1. Standard GPT Chat")
+    print("2. Image Studio")
+    print("3. Help")
+    print("4. Exit")
     while True:
-        print("\n1. Standard GPT Chat")
-        print("2. Image Studio")
-        print("3. Help")
-        print("4. Exit")
-
-        choice = input("\nNomad > ").strip()
-
+        choice = input("\\nNomad > ").strip()
         if choice == "1":
-            if client is None:
-                try:
-                    load_env()
-                    client = create_client()
-                except Exception as error:
-                    print(f"Setup error: {error}")
-                    continue
-            chat(client)
-
+            key = os.getenv("OPENAI_API_KEY")
+            if not key:
+                print("OPENAI_API_KEY is missing from .env")
+                continue
+            try:
+                chat(OpenAI(api_key=key))
+            except Exception as error:
+                print("Could not start chat:", error)
         elif choice == "2":
             image_studio()
-
         elif choice == "3":
-            print(
-                "\nNomad uses the OpenAI Responses API for chat and "
-                "Termux:API text-to-speech for spoken replies.\n"
-                "Commands inside chat: /help, /clear, /exit.\n"
-                "Set OPENAI_API_KEY in .env. You can change the model with NOMAD_MODEL.\n"
-                "Voice recognition, speaker verification, and long-term memory "
-                "are not implemented in this version.\n"
-            )
-
+            print("Chat commands: /voice, /remember note, /memory, /forget, /clear, /exit")
+            print("Memory is stored locally in nomad_memory.json, not committed to GitHub.")
         elif choice == "4":
-            print("\nNomad shutting down.")
+            print("Nomad shutting down.")
             break
-
         else:
-            print("\nChoose 1, 2, 3, or 4.")
-
+            print("Choose 1, 2, 3 or 4.")
 
 if __name__ == "__main__":
     main()
