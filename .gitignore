@@ -1,0 +1,7 @@
+.env*
+.en*
+__pycache__/
+generated_images/
+*.bak
+*backup*
+*.wav
