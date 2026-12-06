@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import time
 from pathlib import Path
 from openai import OpenAI
 
@@ -39,16 +40,40 @@ def save_memory(items):
     MEMORY_FILE.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
 
 def voice_input():
-    try:
-        result = subprocess.run(["termux-speech-to-text"], capture_output=True,
-                                text=True, check=True, timeout=90)
-        return result.stdout.strip()
-    except FileNotFoundError:
-        print("Install Termux:API and the Termux:API app, then run: pkg install termux-api")
-    except subprocess.CalledProcessError as error:
-        print("Speech recognition failed:", error.stderr or error)
-    except subprocess.TimeoutExpired:
-        print("Speech input timed out.")
+    for attempt in range(1, 4):
+        print("Listening... speak clearly after the microphone opens.")
+        try:
+            result = subprocess.run(
+                ["termux-speech-to-text"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=90
+            )
+            spoken = (result.stdout or "").strip()
+            error_text = ((result.stderr or "") + "\n" + spoken).strip()
+
+            if result.returncode == 0 and spoken and "ERROR_NO_MATCH" not in spoken:
+                return spoken
+
+            if "ERROR_NO_MATCH" in error_text or not spoken:
+                if attempt < 3:
+                    print("No words were recognised. Try again.")
+                    time.sleep(1)
+                    continue
+                print("Speech recognition returned no words after 3 attempts.")
+                print("Check that Android speech recognition is available and has microphone access.")
+                return ""
+
+            print("Speech recognition failed:", error_text or "Unknown error")
+            return ""
+        except FileNotFoundError:
+            print("The command termux-speech-to-text is missing.")
+            print("Install the Termux:API Android app and run: pkg install termux-api")
+            return ""
+        except subprocess.TimeoutExpired:
+            print("Speech input timed out.")
+            return ""
     return ""
 
 def chat(client):
